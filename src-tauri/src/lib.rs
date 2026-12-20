@@ -3,6 +3,7 @@ pub mod commands;
 pub mod jwt;
 pub mod models;
 pub mod storage;
+pub mod updater;
 
 use std::path::PathBuf;
 
@@ -70,6 +71,9 @@ pub fn run() {
             commands::open_local_file,
             commands::reveal_local_file,
             commands::open_external_url,
+            commands::check_for_updates,
+            commands::download_update_package,
+            commands::install_update_package,
             commands::get_settings,
             commands::save_settings,
             commands::clear_offline_cache,

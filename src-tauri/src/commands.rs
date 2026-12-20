@@ -1,6 +1,6 @@
 use chrono::Utc;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::api::{ApiError, JingshiApi};
@@ -11,6 +11,9 @@ use crate::models::{
     StoredAccount, UserProfile, WechatPollResult, WechatQrSession,
 };
 use crate::storage::LocalStore;
+use crate::updater::{
+    self, UpdateCheckResult, UpdateDownloadResult, CURRENT_VERSION,
+};
 
 pub struct AppState {
     pub api: JingshiApi,
@@ -22,6 +25,14 @@ pub struct AppState {
 pub struct DownloadProgressPayload {
     pub product_id: i64,
     pub format_key: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateProgressPayload {
     pub downloaded: u64,
     pub total: Option<u64>,
     pub percent: Option<u8>,
@@ -563,11 +574,65 @@ pub fn reveal_local_file(path: String, app: AppHandle) -> Result<(), String> {
 pub fn open_external_url(url: String, app: AppHandle) -> Result<(), String> {
     if !(url.starts_with("https://www.jingshibang.com/")
         || url.starts_with("https://jingshibang.com/")
-        || url.starts_with("https://pan.baidu.com/"))
+        || url.starts_with("https://pan.baidu.com/")
+        || url.starts_with("https://github.com/Nolan-ac/JingshiDesk"))
     {
         return Err("仅允许打开官方认证域名链接".to_string());
     }
     app.opener().open_url(url, None::<&str>).map_err(err_str)
+}
+
+// ==================== In-App Auto Update ====================
+
+#[tauri::command]
+pub async fn check_for_updates() -> Result<UpdateCheckResult, String> {
+    updater::check_for_updates().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn download_update_package(
+    info: UpdateCheckResult,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<UpdateDownloadResult, String> {
+    let updates_dir = app
+        .path()
+        .app_cache_dir()
+        .map(|d| d.join("updates"))
+        .unwrap_or_else(|_| state.store.root_dir().join("updates"));
+    let app_clone = app.clone();
+    updater::download_and_verify_update(&info, &updates_dir, |done, total| {
+        let percent = total
+            .filter(|&t| t > 0)
+            .map(|t| ((done.saturating_mul(100)) / t).min(100) as u8);
+        let _ = app_clone.emit(
+            "update-download-progress",
+            UpdateProgressPayload {
+                downloaded: done,
+                total,
+                percent,
+            },
+        );
+    })
+    .await
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub fn install_update_package(path: String, app: AppHandle) -> Result<(), String> {
+    if !std::path::Path::new(&path).exists() {
+        return Err("更新安装包不存在，请重新下载".to_string());
+    }
+    #[cfg(target_os = "android")]
+    {
+        app.opener()
+            .open_path(path, Some("application/vnd.android.package-archive"))
+            .map_err(err_str)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        app.opener().open_path(path, None::<&str>).map_err(err_str)
+    }
 }
 
 // ==================== Settings & Diagnostics ====================
@@ -606,6 +671,12 @@ pub async fn get_diagnostics(state: State<'_, AppState>) -> Result<DiagnosticsRe
 
     Ok(DiagnosticsReport {
         platform: platform.to_string(),
+        app_version: CURRENT_VERSION.to_string(),
+        update_channel: if updater::has_custom_manifest() {
+            "Cloudflare R2 加速通道".to_string()
+        } else {
+            "GitHub Release 公开通道".to_string()
+        },
         api_reachable,
         api_latency_ms,
         app_data_dir: state.store.root_dir().to_string_lossy().to_string(),

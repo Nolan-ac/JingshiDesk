@@ -475,6 +475,10 @@ pub struct AppSettings {
     pub default_grade: String,
     pub default_subject: String,
     pub theme: String, // "system" | "light" | "dark"
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub ignored_version: String,
 }
 
 impl Default for AppSettings {
@@ -484,6 +488,8 @@ impl Default for AppSettings {
             default_grade: String::new(),
             default_subject: String::new(),
             theme: "system".to_string(),
+            auto_check_updates: true,
+            ignored_version: String::new(),
         }
     }
 }
@@ -492,6 +498,8 @@ impl Default for AppSettings {
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsReport {
     pub platform: String,
+    pub app_version: String,
+    pub update_channel: String,
     pub api_reachable: bool,
     pub api_latency_ms: u64,
     pub app_data_dir: String,
