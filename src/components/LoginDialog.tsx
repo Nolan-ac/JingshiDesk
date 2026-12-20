@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyRound, Loader2, QrCode, RefreshCw, Smartphone, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Loader2, Lock, QrCode, RefreshCw, Smartphone, X } from 'lucide-react';
 import { api } from '../lib/tauri';
 import type { AccountSummary, UserProfile, WechatQrSession } from '../types/api';
 
-type LoginTab = 'wechat' | 'sms' | 'token';
+type LoginTab = 'password' | 'wechat' | 'sms' | 'token';
 
 interface LoginDialogProps {
   open: boolean;
@@ -14,7 +14,13 @@ interface LoginDialogProps {
 
 export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const [tab, setTab] = useState<LoginTab>('wechat');
+  const [tab, setTab] = useState<LoginTab>('password');
+
+  // Password login state
+  const [pwdAccount, setPwdAccount] = useState('');
+  const [pwdValue, setPwdValue] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [rememberAutoRenew, setRememberAutoRenew] = useState(true);
 
   // WeChat QR state
   const [qr, setQr] = useState<WechatQrSession | null>(null);
@@ -117,6 +123,35 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
     return () => window.clearInterval(t);
   }, [countdown]);
 
+  async function handlePasswordSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pwdAccount.trim() || !pwdValue) {
+      notify('error', '请输入手机号和登录密码');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const [acct, profile] = await api.loginWithPassword(
+        pwdAccount.trim(),
+        pwdValue,
+        rememberAutoRenew,
+      );
+      notify(
+        'success',
+        rememberAutoRenew
+          ? `登录成功，已为 ${acct.nickname} 开启到期自动续登`
+          : `登录成功，欢迎 ${acct.nickname}`,
+      );
+      setPwdValue('');
+      onSuccess(acct, profile);
+      onClose();
+    } catch (err) {
+      notify('error', String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function handleSendSms() {
     if (!agreed) {
       notify('error', '请先同意菁师帮官方服务协议');
@@ -217,13 +252,25 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
           <button
             type="button"
             role="tab"
+            aria-selected={tab === 'password'}
+            className={tab === 'password' ? 'active' : ''}
+            style={{ flex: 1, paddingInline: 6 }}
+            onClick={() => setTab('password')}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Lock size={13} aria-hidden="true" /> 密码
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === 'wechat'}
             className={tab === 'wechat' ? 'active' : ''}
-            style={{ flex: 1 }}
+            style={{ flex: 1, paddingInline: 6 }}
             onClick={() => setTab('wechat')}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <QrCode size={14} aria-hidden="true" /> 微信扫码
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <QrCode size={13} aria-hidden="true" /> 微信
             </span>
           </button>
           <button
@@ -231,11 +278,11 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
             role="tab"
             aria-selected={tab === 'sms'}
             className={tab === 'sms' ? 'active' : ''}
-            style={{ flex: 1 }}
+            style={{ flex: 1, paddingInline: 6 }}
             onClick={() => setTab('sms')}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <Smartphone size={14} aria-hidden="true" /> 短信登录
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <Smartphone size={13} aria-hidden="true" /> 短信
             </span>
           </button>
           <button
@@ -243,14 +290,91 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
             role="tab"
             aria-selected={tab === 'token'}
             className={tab === 'token' ? 'active' : ''}
-            style={{ flex: 1 }}
+            style={{ flex: 1, paddingInline: 6 }}
             onClick={() => setTab('token')}
           >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-              <KeyRound size={14} aria-hidden="true" /> 导入令牌
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <KeyRound size={13} aria-hidden="true" /> 令牌
             </span>
           </button>
         </div>
+
+        {tab === 'password' && (
+          <form onSubmit={handlePasswordSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div>
+              <label htmlFor="pwd-account" style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 5 }}>
+                绑定手机号
+              </label>
+              <input
+                id="pwd-account"
+                className="text-input"
+                type="tel"
+                inputMode="numeric"
+                autoComplete="username"
+                placeholder="请输入 11 位手机号"
+                value={pwdAccount}
+                onChange={(e) => setPwdAccount(e.target.value.trim())}
+                autoFocus
+              />
+            </div>
+
+            <div>
+              <label htmlFor="pwd-secret" style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 5 }}>
+                登录密码
+              </label>
+              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                <input
+                  id="pwd-secret"
+                  className="text-input"
+                  type={showPwd ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  placeholder="请输入 6–16 位字母数字密码"
+                  value={pwdValue}
+                  onChange={(e) => setPwdValue(e.target.value)}
+                  onKeyDown={(e) => handleImeSafeKeyDown(e, e.currentTarget.form)}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={showPwd ? '隐藏密码' : '显示密码'}
+                  onClick={() => setShowPwd((v) => !v)}
+                >
+                  {showPwd ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+                </button>
+              </div>
+            </div>
+
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 12.5, color: 'var(--label-secondary)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={rememberAutoRenew}
+                onChange={(e) => setRememberAutoRenew(e.target.checked)}
+                style={{ accentColor: 'var(--apple-blue)', width: 16, height: 16 }}
+              />
+              <span>记住登录凭证，会话过期时自动静默续登（长期不掉线）</span>
+            </label>
+
+            <button type="submit" className="btn-primary" disabled={submitting}>
+              {submitting ? <Loader2 size={15} className="spin" aria-hidden="true" /> : null}
+              密码登录并持久化
+            </button>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--label-tertiary)' }}>
+              <span>通过官方 /api/login 认证</span>
+              <button
+                type="button"
+                style={{ minBlockSize: 24, minInlineSize: 'auto', padding: '2px 4px', color: 'var(--apple-blue)', fontSize: 12 }}
+                onClick={() =>
+                  api
+                    .openExternalUrl('https://www.jingshibang.com/retrieve_password')
+                    .catch((e) => notify('error', String(e)))
+                }
+              >
+                去官网设置 / 重置密码
+              </button>
+            </div>
+          </form>
+        )}
 
         {tab === 'wechat' && (
           <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -349,7 +473,7 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
         {tab === 'token' && (
           <form onSubmit={handleTokenSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ fontSize: 12.5, color: 'var(--label-secondary)', lineHeight: 1.55 }}>
-              如果你已在官网登录本人账号，可从浏览器 <code>localStorage.token</code> 复制令牌粘贴于此，本地将实时向官方 <code>/api/user</code> 校验并安全持久化。
+              如果你已在官网登录本人账号，可从浏览器 <code>localStorage.token</code> 复制令牌粘贴于此，本地将实时向官方 <code>/api/user</code> 校验并持久化。
             </div>
             <div>
               <label htmlFor="jwt-input" style={{ display: 'block', fontSize: 12.5, fontWeight: 600, marginBottom: 5 }}>
@@ -381,7 +505,7 @@ export function LoginDialog({ open, onClose, onSuccess, notify }: LoginDialogPro
             lineHeight: 1.5,
           }}
         >
-          会话仅保存在本机应用数据目录，支持多账号一键切换；未登录时亦可免登录浏览与检索全部公开题库。
+          凭证与会话仅保存在本机应用私有目录，不经过任何第三方服务器；开启自动续登后，临近过期或遇服务端失效会自动静默重新登录。
         </div>
       </div>
     </dialog>

@@ -48,6 +48,7 @@ export function AccountView({
   const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir);
   const [diag, setDiag] = useState<DiagnosticsReport | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+  const [renewing, setRenewing] = useState(false);
 
   useEffect(() => {
     setDownloadDirDraft(settings.downloadDir);
@@ -83,6 +84,19 @@ export function AccountView({
       runDiagnostics();
     } catch (err) {
       notify('error', String(err));
+    }
+  }
+
+  async function handleRenewNow() {
+    setRenewing(true);
+    try {
+      const [acct] = await api.renewActiveSession();
+      notify('success', `已静默换取新会话：剩余 ${acct.tokenRemaining}`);
+      onRefreshProfile();
+    } catch (err) {
+      notify('error', String(err));
+    } finally {
+      setRenewing(false);
     }
   }
 
@@ -139,6 +153,9 @@ export function AccountView({
                       >
                         会话 {activeAccount.tokenRemaining}
                       </span>
+                      {activeAccount.autoRenewEnabled && (
+                        <span className="pill-tag pill-owned">自动续登已开启</span>
+                      )}
                     </div>
                     <div className="settings-row-desc tabular-nums">
                       UID #{activeAccount.uid} · {activeAccount.phoneMasked} · 上次登录{' '}
@@ -146,7 +163,19 @@ export function AccountView({
                     </div>
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {activeAccount.autoRenewEnabled && (
+                    <button
+                      type="button"
+                      className="btn-tinted"
+                      style={{ padding: '6px 11px', fontSize: 12.5 }}
+                      disabled={renewing}
+                      onClick={handleRenewNow}
+                    >
+                      <RefreshCw size={13} className={renewing ? 'spin' : ''} aria-hidden="true" />
+                      立即续期
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="icon-btn"
@@ -213,9 +242,10 @@ export function AccountView({
               {accounts.map((acc) => (
                 <div key={acc.key} className="settings-row">
                   <div className="settings-row-main">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
                       <span className="settings-row-title">{acc.nickname}</span>
                       {acc.active && <span className="pill-tag pill-owned">当前使用</span>}
+                      {acc.autoRenewEnabled && <span className="pill-tag pill-free">自动续登</span>}
                       <span className="pill-tag pill-neutral">{acc.source}</span>
                     </div>
                     <div className="settings-row-desc tabular-nums">

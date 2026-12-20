@@ -144,6 +144,7 @@ export interface AccountSummary {
   active: boolean;
   tokenExpired: boolean;
   tokenRemaining: string;
+  autoRenewEnabled: boolean;
 }
 
 export interface WechatQrSession {

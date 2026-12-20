@@ -36,6 +36,13 @@ export const api = {
   sendSmsCode: (phone: string) => invoke<string>('send_sms_code', { phone }),
   loginWithSms: (phone: string, captcha: string) =>
     invoke<[AccountSummary, UserProfile]>('login_with_sms', { phone, captcha }),
+  loginWithPassword: (account: string, password: string, rememberAutoRenew: boolean) =>
+    invoke<[AccountSummary, UserProfile]>('login_with_password', {
+      account,
+      password,
+      rememberAutoRenew,
+    }),
+  renewActiveSession: () => invoke<[AccountSummary, UserProfile]>('renew_active_session'),
   loginWithToken: (rawToken: string) =>
     invoke<[AccountSummary, UserProfile]>('login_with_token', { rawToken }),
   switchAccount: (key: string) =>
