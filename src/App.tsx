@@ -8,6 +8,7 @@ import type {
   LocalDownloadEntry,
   ProductListResponse,
   ProductQuery,
+  UpdateCheckResult,
   UserProfile,
 } from './types/api';
 import { BrowseView } from './components/BrowseView';
@@ -15,6 +16,7 @@ import { LibraryView } from './components/LibraryView';
 import { AccountView } from './components/AccountView';
 import { PaperDetailPane } from './components/PaperDetailPane';
 import { LoginDialog } from './components/LoginDialog';
+import { UpdateDialog } from './components/UpdateDialog';
 import { ToastHost, type ToastItem } from './components/ToastHost';
 
 type NavDestination = 'browse' | 'curated' | 'library' | 'account';
@@ -49,6 +51,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   defaultGrade: '',
   defaultSubject: '',
   theme: 'system',
+  autoCheckUpdates: true,
+  ignoredVersion: '',
 };
 
 function applyColorScheme(theme: AppSettings['theme']) {
@@ -82,6 +86,8 @@ export function App() {
   const [localDownloads, setLocalDownloads] = useState<LocalDownloadEntry[]>([]);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false,
@@ -132,6 +138,31 @@ export function App() {
     }
   }, []);
 
+  const handleCheckUpdates = useCallback(
+    async (silent = false, ignoredVersionOverride?: string) => {
+      setCheckingUpdate(true);
+      try {
+        const res = await api.checkForUpdates();
+        if (res.hasUpdate) {
+          const skipVer = ignoredVersionOverride ?? settings.ignoredVersion;
+          if (silent && skipVer && skipVer === res.latestVersion) {
+            return;
+          }
+          setAvailableUpdate(res);
+        } else if (!silent) {
+          notify('success', `当前已是最新版本 v${res.currentVersion}`);
+        }
+      } catch (e) {
+        if (!silent) {
+          notify('error', `检查更新失败：${String(e)}`);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [notify, settings.ignoredVersion],
+  );
+
   // Initial hydration
   useEffect(() => {
     api
@@ -139,6 +170,9 @@ export function App() {
       .then((s) => {
         setSettings(s);
         applyColorScheme(s.theme);
+        if (s.autoCheckUpdates) {
+          void handleCheckUpdates(true, s.ignoredVersion);
+        }
       })
       .catch(() => {});
 
@@ -149,6 +183,7 @@ export function App() {
 
     refreshAccountsAndProfile();
     refreshLocalDownloads();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshAccountsAndProfile, refreshLocalDownloads]);
 
   // Fetch catalog whenever query changes
@@ -392,6 +427,8 @@ export function App() {
               onLogout={handleLogout}
               onRefreshProfile={refreshAccountsAndProfile}
               onUpdateSettings={handleUpdateSettings}
+              onCheckUpdates={() => handleCheckUpdates(false)}
+              checkingUpdate={checkingUpdate}
               notify={notify}
             />
           )}
@@ -479,6 +516,16 @@ export function App() {
           setProfile(prof);
           await refreshAccountsAndProfile();
           fetchCatalog(queryRef.current);
+        }}
+        notify={notify}
+      />
+
+      <UpdateDialog
+        update={availableUpdate}
+        onClose={() => setAvailableUpdate(null)}
+        onIgnoreVersion={(ver) => {
+          void handleUpdateSettings({ ...settings, ignoredVersion: ver });
+          notify('info', `已忽略 v${ver} 提醒，后续可在设置中手动检查`);
         }}
         notify={notify}
       />

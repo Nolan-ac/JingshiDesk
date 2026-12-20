@@ -204,10 +204,14 @@ export interface AppSettings {
   defaultGrade: string;
   defaultSubject: string;
   theme: 'system' | 'light' | 'dark';
+  autoCheckUpdates: boolean;
+  ignoredVersion: string;
 }
 
 export interface DiagnosticsReport {
   platform: string;
+  appVersion: string;
+  updateChannel: string;
   apiReachable: boolean;
   apiLatencyMs: number;
   appDataDir: string;
@@ -216,4 +220,33 @@ export interface DiagnosticsReport {
   cachedQueries: number;
   cachedDetails: number;
   localDownloads: number;
+}
+
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  source: 'r2' | 'github' | string;
+  platform: string;
+  releasedAt: string;
+  releaseUrl: string;
+  releaseNotes: string;
+  downloadUrl: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface UpdateDownloadResult {
+  localPath: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  verified: boolean;
+}
+
+export interface UpdateProgress {
+  downloaded: number;
+  total: number | null;
+  percent: number | null;
 }

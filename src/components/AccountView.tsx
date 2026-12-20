@@ -29,6 +29,8 @@ interface AccountViewProps {
   onLogout: () => void;
   onRefreshProfile: () => void;
   onUpdateSettings: (next: AppSettings) => void;
+  onCheckUpdates: () => void;
+  checkingUpdate: boolean;
   notify: (kind: 'info' | 'success' | 'error', text: string) => void;
 }
 
@@ -43,6 +45,8 @@ export function AccountView({
   onLogout,
   onRefreshProfile,
   onUpdateSettings,
+  onCheckUpdates,
+  checkingUpdate,
   notify,
 }: AccountViewProps) {
   const [downloadDirDraft, setDownloadDirDraft] = useState(settings.downloadDir);
@@ -332,6 +336,38 @@ export function AccountView({
               </button>
             </div>
           </form>
+
+          <div className="settings-row">
+            <div className="settings-row-main">
+              <div className="settings-row-title">启动时自动检查更新</div>
+              <div className="settings-row-desc">
+                {diag
+                  ? `当前 v${diag.appVersion} · ${diag.updateChannel}`
+                  : '自动比对最新版本，支持应用内 SHA-256 校验下载'}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <input
+                type="checkbox"
+                aria-label="启动时自动检查更新"
+                checked={settings.autoCheckUpdates}
+                onChange={(e) =>
+                  onUpdateSettings({ ...settings, autoCheckUpdates: e.target.checked })
+                }
+                style={{ accentColor: 'var(--apple-blue)', width: 18, height: 18, cursor: 'pointer' }}
+              />
+              <button
+                type="button"
+                className="btn-tinted"
+                style={{ padding: '6px 11px', fontSize: 12.5 }}
+                disabled={checkingUpdate}
+                onClick={onCheckUpdates}
+              >
+                <RefreshCw size={13} className={checkingUpdate ? 'spin' : ''} aria-hidden="true" />
+                检查更新
+              </button>
+            </div>
+          </div>
         </section>
 
         {/* Cache & Diagnostics (MyXLF inspired) */}

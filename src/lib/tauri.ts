@@ -12,6 +12,9 @@ import type {
   ProductDetail,
   ProductListResponse,
   ProductQuery,
+  UpdateCheckResult,
+  UpdateDownloadResult,
+  UpdateProgress,
   UserProfile,
   WechatPollResult,
   WechatQrSession,
@@ -67,6 +70,12 @@ export const api = {
   revealLocalFile: (path: string) => invoke<void>('reveal_local_file', { path }),
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
 
+  checkForUpdates: () => invoke<UpdateCheckResult>('check_for_updates'),
+  downloadUpdatePackage: (info: UpdateCheckResult) =>
+    invoke<UpdateDownloadResult>('download_update_package', { info }),
+  installUpdatePackage: (path: string) =>
+    invoke<void>('install_update_package', { path }),
+
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) =>
     invoke<AppSettings>('save_settings', { settings }),
@@ -78,6 +87,12 @@ export const api = {
       return Promise.resolve(() => {});
     }
     return listen<DownloadProgress>('download-progress', (ev) => cb(ev.payload));
+  },
+  onUpdateProgress: (cb: (p: UpdateProgress) => void): Promise<UnlistenFn> => {
+    if (!isTauriRuntime()) {
+      return Promise.resolve(() => {});
+    }
+    return listen<UpdateProgress>('update-download-progress', (ev) => cb(ev.payload));
   },
 };
 
