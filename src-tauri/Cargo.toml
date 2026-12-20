@@ -1,6 +1,6 @@
 [package]
 name = "jingshi-client"
-version = "0.3.0"
+version = "0.4.0"
 description = "菁师帮本地第三方客户端 — Apple HIG 极简果味跨端体验"
 authors = ["JingshiDesk"]
 edition = "2021"

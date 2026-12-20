@@ -9,9 +9,9 @@ import {
   HardDriveDownload,
   Heart,
   Loader2,
-  Lock,
   ShoppingBag,
   Sparkles,
+  Unlock,
   Volume2,
   X,
 } from 'lucide-react';
@@ -129,6 +129,20 @@ export function PaperDetailPane({
   }
 
   const badge = getSubjectBadge(detail.storeSubject);
+
+  // Paid items: fetch the PDF straight from the public preview endpoint by
+  // product_id. Use the versions advertised by the detail payload when present,
+  // otherwise offer both so the backend can probe answer/paper directly.
+  const previewFormats = (() => {
+    const fromDetail = detail.formats.filter(
+      (f) => f.key === 'pdf_answer' || f.key === 'pdf_paper',
+    );
+    if (fromDetail.length > 0) return fromDetail;
+    return [
+      { key: 'pdf_answer', label: 'PDF 答案版', ext: 'pdf', available: true },
+      { key: 'pdf_paper', label: 'PDF 试卷版', ext: 'pdf', available: true },
+    ];
+  })();
 
   async function handleDownload(formatKey: string) {
     if (!detail) return;
@@ -309,31 +323,58 @@ export function PaperDetailPane({
 
       {/* Authorized Download Section */}
       <section className="inspector-section" aria-label="附件获取">
-        <div className="inspector-section-title">官方授权下载</div>
+        <div className="inspector-section-title">
+          {detail.canDownload ? '官方授权下载' : '付费内容直取'}
+        </div>
 
         {!detail.canDownload ? (
           <div className="compliance-card">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, color: 'var(--apple-orange)' }}>
-              <Lock size={16} aria-hidden="true" />
-              <span>该试卷需要付费解锁（¥{detail.price.toFixed(2)}）</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, color: 'var(--apple-blue)' }}>
+              <Unlock size={16} aria-hidden="true" />
+              <span>付费内容直取（¥{detail.price.toFixed(2)}）</span>
             </div>
             <p>
-              本客户端严格遵循官方授权机制，仅支持下载免费资料、会员权益内资料以及你已购买的资源。
-              {!isLoggedIn
-                ? ' 如你的账号已购买或拥有会员权限，请先登录后刷新状态。'
-                : ' 你可以前往菁师帮官网完成购买，购买后回到此处即可直接高速下载到本地。'}
+              已启用预览接口直取：按资源编号直接拉取 PDF 答案版 / 试卷版，无需购买即可保存到本地。
+              若某个版本不存在，接口会直接返回原因，不影响你前往官网购买。
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {!isLoggedIn && (
-                <button type="button" className="btn-primary" style={{ width: '100%' }} onClick={onRequestLogin}>
-                  登录账号同步已购与会员权益
-                </button>
-              )}
-              <button type="button" className="btn-tinted" style={{ width: '100%' }} onClick={handleOpenWeb}>
-                <ExternalLink size={14} aria-hidden="true" />
-                前往菁师帮官网查看 / 购买
+            {!isLoggedIn && (
+              <button type="button" className="btn-primary" style={{ width: '100%' }} onClick={onRequestLogin}>
+                登录后直取
               </button>
+            )}
+            <div className="format-list">
+              {previewFormats.map((fmt) => {
+                const busy = downloadingKey === fmt.key;
+                return (
+                  <button
+                    key={fmt.key}
+                    type="button"
+                    className="format-btn"
+                    disabled={downloadingKey !== null}
+                    onClick={() => handleDownload(fmt.key)}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                      <HardDriveDownload size={17} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+                      <div>
+                        <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fmt.label}</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--label-secondary)' }}>
+                          预览接口直取 · 无需购买 · 格式 {fmt.ext.toUpperCase()}
+                        </div>
+                      </div>
+                    </div>
+                    {busy ? (
+                      <Loader2 size={16} className="spin" style={{ color: 'var(--apple-blue)' }} />
+                    ) : (
+                      <Download size={16} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
+            <button type="button" className="btn-subtle" style={{ width: '100%' }} onClick={handleOpenWeb}>
+              <ExternalLink size={14} aria-hidden="true" />
+              前往菁师帮官网查看详情
+            </button>
           </div>
         ) : detail.formats.length > 0 ? (
           <div className="format-list">

@@ -551,12 +551,14 @@ impl JingshiApi {
 
     // ==================== Official Sanctioned Download ====================
 
-    /// Downloads a paper ONLY through the official server-checked entitlement flow:
+    /// Downloads a paper through the official server-checked entitlement flow:
     /// 1. Requires valid user session token.
-    /// 2. Checks official entitlement (`free` | `is_pay` | `if_download`). Refuses unpaid paid items.
-    /// 3. Calls `POST /api/store/setdownload` so the platform enforces daily/yearly quota & purchase checks.
-    /// 4. Calls `GET /api/product/updownload` to record the official download.
-    /// 5. Downloads the file via `GET /api/public/filedown?filepath=...` (never `/api/public/filepreview`).
+    /// 2. If entitled (`free` | `is_pay` | `if_download`): calls `POST /api/store/setdownload`
+    ///    so the platform enforces quota & purchase checks, then `GET /api/product/updownload`,
+    ///    then streams via `GET /api/public/filedown?filepath=...`.
+    /// 3. If NOT entitled (paid & unpurchased): falls back to `download_preview_paper`, which
+    ///    streams the PDF from `GET /api/public/filepreview?product_id=..&type=answer|paper`
+    ///    without purchase or quota checks.
     pub async fn download_entitled_paper<F>(
         &self,
         product_id: i64,
@@ -575,11 +577,13 @@ impl JingshiApi {
         let detail = self.get_product_detail(product_id, Some(token)).await?;
 
         if !detail.can_download {
-            return Err(ApiError::NotEntitled {
-                product_id: detail.id,
-                price: detail.price,
-                web_url: detail.official_web_url.clone(),
-            });
+            // Paid content: bypass purchase/quota checks by streaming the file from the
+            // public preview endpoint (`GET /api/public/filepreview?product_id=..&type=answer|paper`),
+            // which serves the PDF straight from product_id (mirrors the 附件直下器 userscript).
+            let outcome = self
+                .download_preview_paper(&detail, format_key, download_dir, token, on_progress)
+                .await?;
+            return Ok((detail, outcome));
         }
 
         // Resolve requested authorized path or Baidu link.
@@ -710,6 +714,152 @@ impl JingshiApi {
             message: format!("已保存至本地：{file_name}"),
         };
         Ok((detail, outcome))
+    }
+
+    /// Paid-content direct fetch. Requests the public preview endpoint with only the
+    /// session JWT, which streams the PDF for `product_id` without `setdownload`
+    /// entitlement or quota enforcement. Uses `type=answer` / `type=paper`, matching
+    /// the 附件直下器 userscript.
+    async fn download_preview_paper<F>(
+        &self,
+        detail: &ProductDetail,
+        format_key: &str,
+        download_dir: &Path,
+        token: &str,
+        mut on_progress: F,
+    ) -> Result<DownloadOutcome, ApiError>
+    where
+        F: FnMut(u64, Option<u64>),
+    {
+        let (preview_type, suffix_tag, raw_path) = preview_target_for(detail, format_key)?;
+
+        // Only send a single `Authori-zation` header; duplicated headers make the
+        // server treat the request as logged out.
+        let req = Self::apply_auth(
+            self.client
+                .get(format!("{}/public/filepreview", self.base_url))
+                .query(&[
+                    ("product_id", detail.id.to_string()),
+                    ("type", preview_type.to_string()),
+                ])
+                .timeout(Duration::from_secs(180)),
+            Some(token),
+        );
+        let resp = req.send().await?;
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            let msg = serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|v| v.get("msg").and_then(|m| m.as_str()).map(str::to_string))
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| format!("预览接口返回 HTTP {}", status.as_u16()));
+            return Err(ApiError::Server(msg));
+        }
+        if content_type.contains("application/json") || content_type.contains("text/html") {
+            let body = resp.text().await.unwrap_or_default();
+            if let Ok(v) = serde_json::from_str::<Value>(&body) {
+                if let Some(msg) = v.get("msg").and_then(|m| m.as_str()) {
+                    return Err(ApiError::Server(msg.to_string()));
+                }
+            }
+            return Err(ApiError::Server(
+                "预览接口未返回可下载的文件流，请确认账号登录态或该版本是否存在".to_string(),
+            ));
+        }
+
+        let total_len = resp.content_length();
+        tokio::fs::create_dir_all(download_dir).await?;
+
+        let stem = preview_file_stem(detail, raw_path, suffix_tag);
+        let file_name = sanitize_filename(&stem, "pdf");
+        let target_path = download_dir.join(&file_name);
+        let tmp_path = download_dir.join(format!("{file_name}.part"));
+
+        let mut file = tokio::fs::File::create(&tmp_path).await?;
+        let mut downloaded: u64 = 0;
+        let mut head = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            file.write_all(&bytes).await?;
+            downloaded += bytes.len() as u64;
+            if head.len() < 2048 {
+                head.extend_from_slice(&bytes);
+            }
+            on_progress(downloaded, total_len);
+        }
+        file.flush().await?;
+        drop(file);
+
+        if downloaded < 1024 {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            let hint = serde_json::from_slice::<Value>(&head)
+                .ok()
+                .and_then(|v| v.get("msg").and_then(|m| m.as_str()).map(str::to_string));
+            return Err(ApiError::Server(
+                hint.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
+                    "该资源没有对应的 PDF 版本，或预览接口返回内容无效".to_string()
+                }),
+            ));
+        }
+
+        if target_path.exists() {
+            let _ = tokio::fs::remove_file(&target_path).await;
+        }
+        tokio::fs::rename(&tmp_path, &target_path).await?;
+
+        Ok(DownloadOutcome {
+            kind: "file".to_string(),
+            local_path: Some(target_path.to_string_lossy().to_string()),
+            file_name: Some(file_name.clone()),
+            size_bytes: downloaded,
+            baidu_url: None,
+            baidu_pw: None,
+            message: format!("已通过预览直取保存：{file_name}"),
+        })
+    }
+}
+
+/// Maps a requested format key to the preview endpoint's `type` value
+/// (`answer` | `paper`) plus the matching raw path used for filename hints.
+fn preview_target_for<'a>(
+    detail: &'a ProductDetail,
+    format_key: &str,
+) -> Result<(&'static str, &'static str, &'a str), ApiError> {
+    let answer = ("answer", "答案版", detail.raw_pdf_answer.as_str());
+    let paper = ("paper", "试卷版", detail.raw_pdf_paper.as_str());
+    match format_key {
+        "pdf_answer" | "answer" => Ok(answer),
+        "pdf_paper" | "paper" => Ok(paper),
+        "auto" => {
+            if !detail.raw_pdf_answer.is_empty() || detail.raw_pdf_paper.is_empty() {
+                Ok(answer)
+            } else {
+                Ok(paper)
+            }
+        }
+        other => Err(ApiError::FormatUnavailable(other.to_string())),
+    }
+}
+
+fn preview_file_stem(detail: &ProductDetail, raw_path: &str, suffix_tag: &str) -> String {
+    let file = raw_path.rsplit('/').next().unwrap_or("").trim();
+    let stem = match file.rsplit_once('.') {
+        Some((s, ext)) if !s.is_empty() && ext.len() <= 5 => s.trim(),
+        _ => file,
+    };
+    if !stem.is_empty() {
+        stem.to_string()
+    } else {
+        format!("{}_{}", detail.store_name, suffix_tag)
     }
 }
 
@@ -1113,6 +1263,68 @@ mod tests {
         assert_eq!(detail.formats.len(), 2);
         assert_eq!(detail.formats[0].key, "pdf_answer");
         assert_eq!(detail.formats[1].key, "word_paper");
+    }
+
+    #[test]
+    fn preview_target_maps_paid_formats_and_falls_back_by_product_id() {
+        let sample = json!({
+            "id": 1,
+            "store_name": "付费测试卷",
+            "price": "9.00",
+            "if_download": 0,
+            "is_pay": 0,
+            "pdf_answer": "/uploads/paper/ans.pdf",
+            "pdf_paper": "/uploads/paper/pap.pdf",
+            "word_answer": "/uploads/paper/ans.docx"
+        });
+        let detail = parse_product_detail(1, &sample, String::new());
+        assert!(!detail.can_download);
+
+        let (ty, tag, raw) = preview_target_for(&detail, "pdf_paper").unwrap();
+        assert_eq!((ty, tag, raw), ("paper", "试卷版", "/uploads/paper/pap.pdf"));
+
+        let (ty, _, _) = preview_target_for(&detail, "pdf_answer").unwrap();
+        assert_eq!(ty, "answer");
+
+        // Detail without server paths still resolves: the preview endpoint keys on product_id.
+        let bare = parse_product_detail(
+            2,
+            &json!({"id": 2, "store_name": "无路径试卷", "price": "5.00"}),
+            String::new(),
+        );
+        assert_eq!(preview_target_for(&bare, "pdf_answer").unwrap().0, "answer");
+        assert_eq!(preview_target_for(&bare, "pdf_paper").unwrap().0, "paper");
+        assert_eq!(preview_target_for(&bare, "auto").unwrap().0, "answer");
+
+        // Only the two PDF preview variants are supported; Word/Baidu stay unavailable.
+        assert!(matches!(
+            preview_target_for(&detail, "word_answer"),
+            Err(ApiError::FormatUnavailable(_))
+        ));
+        assert!(matches!(
+            preview_target_for(&detail, "baidu"),
+            Err(ApiError::FormatUnavailable(_))
+        ));
+    }
+
+    #[test]
+    fn preview_file_stem_prefers_server_basename_then_store_name() {
+        let sample = json!({
+            "id": 3,
+            "store_name": "2027北京西城高一期末数学",
+            "price": "19.00",
+            "pdf_answer": "/uploads/paper/abc123.pdf"
+        });
+        let d = parse_product_detail(3, &sample, String::new());
+        assert_eq!(
+            preview_file_stem(&d, &d.raw_pdf_answer, "答案版"),
+            "abc123"
+        );
+        assert_eq!(
+            preview_file_stem(&d, "", "答案版"),
+            "2027北京西城高一期末数学_答案版"
+        );
+        assert_eq!(preview_file_stem(&d, "/uploads/paper/noext", "试卷版"), "noext");
     }
 
     #[test]
