@@ -30,11 +30,28 @@ if (-not $env:CARGO_TARGET_DIR) {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
+$envFile = Join-Path $root ".env.release.local"
+if (Test-Path $envFile) {
+  Get-Content $envFile | ForEach-Object {
+    if ($_ -match '^\s*([^#][^=]+)=(.*)$') {
+      [System.Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), "Process")
+    }
+  }
+}
 Set-Location $root
 
 if (-not (Test-Path "src-tauri\gen\android")) {
   Write-Host "[1/3] Initializing Tauri Android project..."
   pnpm tauri android init --skip-targets-install
+}
+
+$manifestPath = "src-tauri\gen\android\app\src\main\AndroidManifest.xml"
+if (Test-Path $manifestPath) {
+  $rawManifest = Get-Content $manifestPath -Raw
+  if ($rawManifest -notmatch "REQUEST_INSTALL_PACKAGES") {
+    $rawManifest = $rawManifest -replace '(<uses-permission android:name="android\.permission\.INTERNET" />)', "`$1`n    <uses-permission android:name=`"android.permission.REQUEST_INSTALL_PACKAGES`" />"
+    Set-Content -Path $manifestPath -Value $rawManifest -Encoding UTF8
+  }
 }
 
 $gradleProps = "src-tauri\gen\android\gradle.properties"
