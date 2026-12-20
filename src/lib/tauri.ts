@@ -61,8 +61,8 @@ export const api = {
   fetchCloudLibrary: (tab: string, page: number, limit = 20) =>
     invoke<CloudLibraryPage>('fetch_cloud_library', { tab, page, limit }),
 
-  downloadPaper: (productId: number, formatKey: string) =>
-    invoke<DownloadOutcome>('download_paper', { productId, formatKey }),
+  downloadPaper: (productId: number, formatKey: string, preferPreview = false) =>
+    invoke<DownloadOutcome>('download_paper', { productId, formatKey, preferPreview }),
   listLocalDownloads: () => invoke<LocalDownloadEntry[]>('list_local_downloads'),
   deleteLocalDownload: (id: string, deleteFile: boolean) =>
     invoke<LocalDownloadEntry[]>('delete_local_download', { id, deleteFile }),

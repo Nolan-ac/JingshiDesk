@@ -447,9 +447,11 @@ pub async fn fetch_cloud_library(
 pub async fn download_paper(
     product_id: i64,
     format_key: String,
+    prefer_preview: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DownloadOutcome, String> {
+    let prefer_preview = prefer_preview.unwrap_or(false);
     let token = require_active_token(&state).await?;
     let download_dir = state.store.resolved_download_dir();
 
@@ -471,7 +473,14 @@ pub async fn download_paper(
 
     let (detail, outcome) = match state
         .api
-        .download_entitled_paper(product_id, &format_key, &download_dir, &token, emit_progress)
+        .download_entitled_paper(
+            product_id,
+            &format_key,
+            &download_dir,
+            &token,
+            prefer_preview,
+            emit_progress,
+        )
         .await
     {
         Ok(v) => v,
@@ -486,6 +495,7 @@ pub async fn download_paper(
                     &format_key,
                     &download_dir,
                     &fresh,
+                    prefer_preview,
                     emit_progress,
                 )
                 .await

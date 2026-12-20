@@ -144,18 +144,22 @@ export function PaperDetailPane({
     ];
   })();
 
-  async function handleDownload(formatKey: string) {
+  async function handleDownload(formatKey: string, preferPreview = false) {
     if (!detail) return;
     if (!isLoggedIn) {
-      notify('info', '下载官方附件需要先登录菁师帮账号');
+      notify(
+        'info',
+        preferPreview ? '直取附件需要先登录菁师帮账号' : '下载官方附件需要先登录菁师帮账号',
+      );
       onRequestLogin();
       return;
     }
-    setDownloadingKey(formatKey);
+    const actionId = `${preferPreview ? 'preview' : 'official'}:${formatKey}`;
+    setDownloadingKey(actionId);
     setProgress(null);
     setLastOutcome(null);
     try {
-      const outcome = await api.downloadPaper(detail.id, formatKey);
+      const outcome = await api.downloadPaper(detail.id, formatKey, preferPreview);
       setLastOutcome(outcome);
       notify('success', outcome.message);
       onDownloaded();
@@ -211,6 +215,55 @@ export function PaperDetailPane({
       notify('error', String(e));
     }
   }
+
+  // Special channel for entitled (free / owned / member) items: skips the
+  // official `setdownload` quota and daily free download limit.
+  const specialChannelPanel = (
+    <div className="compliance-card">
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 650, color: 'var(--apple-blue)' }}>
+        <Unlock size={16} aria-hidden="true" />
+        <span>特殊通道 · 免次数直取</span>
+      </div>
+      <p>
+        免费资源每日下载次数有限。通过预览接口直取可直接保存 PDF 答案版 / 试卷版，
+        不消耗官方下载次数与配额；仍建议优先使用上面的官方授权通道。
+      </p>
+      {!isLoggedIn && (
+        <button type="button" className="btn-primary" style={{ width: '100%' }} onClick={onRequestLogin}>
+          登录后直取
+        </button>
+      )}
+      <div className="format-list">
+        {previewFormats.map((fmt) => {
+          const busy = downloadingKey === `preview:${fmt.key}`;
+          return (
+            <button
+              key={fmt.key}
+              type="button"
+              className="format-btn"
+              disabled={downloadingKey !== null}
+              onClick={() => handleDownload(fmt.key, true)}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <HardDriveDownload size={17} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fmt.label}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--label-secondary)' }}>
+                    特殊通道直取 · 不消耗下载次数 · 格式 {fmt.ext.toUpperCase()}
+                  </div>
+                </div>
+              </div>
+              {busy ? (
+                <Loader2 size={16} className="spin" style={{ color: 'var(--apple-blue)' }} />
+              ) : (
+                <Download size={16} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   return (
     <div className="inspector-body">
@@ -344,14 +397,14 @@ export function PaperDetailPane({
             )}
             <div className="format-list">
               {previewFormats.map((fmt) => {
-                const busy = downloadingKey === fmt.key;
+                const busy = downloadingKey === `preview:${fmt.key}`;
                 return (
                   <button
                     key={fmt.key}
                     type="button"
                     className="format-btn"
                     disabled={downloadingKey !== null}
-                    onClick={() => handleDownload(fmt.key)}
+                    onClick={() => handleDownload(fmt.key, true)}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                       <HardDriveDownload size={17} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
@@ -376,53 +429,58 @@ export function PaperDetailPane({
               前往菁师帮官网查看详情
             </button>
           </div>
-        ) : detail.formats.length > 0 ? (
-          <div className="format-list">
-            {detail.formats.map((fmt) => {
-              const busy = downloadingKey === fmt.key;
-              return (
-                <button
-                  key={fmt.key}
-                  type="button"
-                  className="format-btn"
-                  disabled={downloadingKey !== null}
-                  onClick={() => handleDownload(fmt.key)}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <HardDriveDownload size={17} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
-                    <div>
-                      <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fmt.label}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--label-secondary)' }}>
-                        官方直连下载 · 格式 {fmt.ext.toUpperCase()}
-                      </div>
-                    </div>
-                  </div>
-                  {busy ? (
-                    <Loader2 size={16} className="spin" style={{ color: 'var(--apple-blue)' }} />
-                  ) : (
-                    <Download size={16} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
         ) : (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ fontSize: 12.5, color: 'var(--label-secondary)' }}>
-              {isLoggedIn
-                ? '当前接口未列出直链附件，可尝试在官网详情页确认或重新加载。'
-                : '请先登录本人账号以读取免费/已购试卷的官方附件列表。'}
-            </div>
-            {!isLoggedIn ? (
-              <button type="button" className="btn-primary" onClick={onRequestLogin}>
-                登录菁师帮账号
-              </button>
+          <>
+            {detail.formats.length > 0 ? (
+              <div className="format-list">
+                {detail.formats.map((fmt) => {
+                  const busy = downloadingKey === `official:${fmt.key}`;
+                  return (
+                    <button
+                      key={fmt.key}
+                      type="button"
+                      className="format-btn"
+                      disabled={downloadingKey !== null}
+                      onClick={() => handleDownload(fmt.key)}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                        <HardDriveDownload size={17} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 13.5 }}>{fmt.label}</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--label-secondary)' }}>
+                            官方直连下载 · 格式 {fmt.ext.toUpperCase()}
+                          </div>
+                        </div>
+                      </div>
+                      {busy ? (
+                        <Loader2 size={16} className="spin" style={{ color: 'var(--apple-blue)' }} />
+                      ) : (
+                        <Download size={16} style={{ color: 'var(--apple-blue)' }} aria-hidden="true" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             ) : (
-              <button type="button" className="btn-subtle" onClick={handleOpenWeb}>
-                <ExternalLink size={14} aria-hidden="true" /> 在官网打开详情页
-              </button>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 12.5, color: 'var(--label-secondary)' }}>
+                  {isLoggedIn
+                    ? '当前接口未列出直链附件，可尝试在官网详情页确认、重新加载，或直接使用下方特殊通道直取。'
+                    : '请先登录本人账号以读取免费/已购试卷的官方附件列表。'}
+                </div>
+                {!isLoggedIn ? (
+                  <button type="button" className="btn-primary" onClick={onRequestLogin}>
+                    登录菁师帮账号
+                  </button>
+                ) : (
+                  <button type="button" className="btn-subtle" onClick={handleOpenWeb}>
+                    <ExternalLink size={14} aria-hidden="true" /> 在官网打开详情页
+                  </button>
+                )}
+              </div>
             )}
-          </div>
+            {specialChannelPanel}
+          </>
         )}
 
         {progress && (

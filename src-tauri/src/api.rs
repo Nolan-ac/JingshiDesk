@@ -553,18 +553,20 @@ impl JingshiApi {
 
     /// Downloads a paper through the official server-checked entitlement flow:
     /// 1. Requires valid user session token.
-    /// 2. If entitled (`free` | `is_pay` | `if_download`): calls `POST /api/store/setdownload`
+    /// 2. If `prefer_preview` is true (even for free/owned/entitled items) OR the item
+    ///    is NOT entitled (paid & unpurchased): streams the PDF from
+    ///    `GET /api/public/filepreview?product_id=..&type=answer|paper` without purchase,
+    ///    quota or daily-free-limit checks.
+    /// 3. Otherwise (entitled and official path preferred): calls `POST /api/store/setdownload`
     ///    so the platform enforces quota & purchase checks, then `GET /api/product/updownload`,
     ///    then streams via `GET /api/public/filedown?filepath=...`.
-    /// 3. If NOT entitled (paid & unpurchased): falls back to `download_preview_paper`, which
-    ///    streams the PDF from `GET /api/public/filepreview?product_id=..&type=answer|paper`
-    ///    without purchase or quota checks.
     pub async fn download_entitled_paper<F>(
         &self,
         product_id: i64,
         format_key: &str,
         download_dir: &Path,
         token: &str,
+        prefer_preview: bool,
         mut on_progress: F,
     ) -> Result<(ProductDetail, DownloadOutcome), ApiError>
     where
@@ -576,10 +578,10 @@ impl JingshiApi {
 
         let detail = self.get_product_detail(product_id, Some(token)).await?;
 
-        if !detail.can_download {
-            // Paid content: bypass purchase/quota checks by streaming the file from the
-            // public preview endpoint (`GET /api/public/filepreview?product_id=..&type=answer|paper`),
-            // which serves the PDF straight from product_id (mirrors the 附件直下器 userscript).
+        if !detail.can_download || prefer_preview {
+            // Direct-fetch channel: bypasses purchase, quota and the free daily download
+            // limit by streaming the file straight from product_id via the public preview
+            // endpoint (mirrors the 附件直下器 userscript).
             let outcome = self
                 .download_preview_paper(&detail, format_key, download_dir, token, on_progress)
                 .await?;
