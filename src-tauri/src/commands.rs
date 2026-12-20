@@ -4,7 +4,7 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::api::{ApiError, JingshiApi};
-use crate::jwt::{is_plausible_jwt, normalize_token};
+use crate::jwt::{inspect_jwt, is_plausible_jwt, normalize_token};
 use crate::models::{
     AccountSummary, AppSettings, CloudLibraryPage, DiagnosticsReport, DownloadOutcome,
     FilterOptions, LocalDownloadEntry, ProductDetail, ProductListResponse, ProductQuery,
@@ -31,6 +31,52 @@ fn err_str<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
 }
 
+/// Silently renews the active account's JWT via official `POST /api/login`
+/// when saved password credentials exist.
+async fn try_silent_renew(state: &AppState) -> Option<String> {
+    let active = state.store.active_account()?;
+    let acc = active.saved_account.as_deref()?.trim();
+    let pwd = active.saved_password.as_deref()?;
+    if acc.is_empty() || pwd.is_empty() {
+        return None;
+    }
+    match state.api.login_password(acc, pwd).await {
+        Ok(fresh_token) => {
+            let _ = state.store.update_active_token(fresh_token.clone());
+            Some(fresh_token)
+        }
+        Err(_) => None,
+    }
+}
+
+/// Resolves an active token, pre-emptively renewing it if it is expired
+/// or within 1 hour of expiring and password auto-renew is configured.
+async fn resolve_active_token(state: &AppState) -> Option<String> {
+    let active = state.store.active_account()?;
+    let info = inspect_jwt(&active.token);
+    let nearing_expiry = info.is_expired
+        || info
+            .remaining_seconds
+            .map(|secs| secs < 3_600)
+            .unwrap_or(false);
+    if nearing_expiry {
+        if let Some(fresh) = try_silent_renew(state).await {
+            return Some(fresh);
+        }
+    }
+    if active.token.trim().is_empty() {
+        None
+    } else {
+        Some(active.token)
+    }
+}
+
+async fn require_active_token(state: &AppState) -> Result<String, String> {
+    resolve_active_token(state)
+        .await
+        .ok_or_else(|| ApiError::AuthRequired.to_string())
+}
+
 // ==================== Catalog & Filters ====================
 
 #[tauri::command]
@@ -50,9 +96,20 @@ pub async fn search_products(
     query: ProductQuery,
     state: State<'_, AppState>,
 ) -> Result<ProductListResponse, String> {
-    let token = state.store.active_token();
+    let token = resolve_active_token(&state).await;
     let cache_key = query.cache_key();
-    match state.api.list_products(&query, token.as_deref()).await {
+    let first_attempt = state.api.list_products(&query, token.as_deref()).await;
+    let result = match first_attempt {
+        Err(ApiError::SessionExpired(_)) => {
+            if let Some(fresh) = try_silent_renew(&state).await {
+                state.api.list_products(&query, Some(&fresh)).await
+            } else {
+                state.api.list_products(&query, None).await
+            }
+        }
+        other => other,
+    };
+    match result {
         Ok(resp) => {
             state.store.save_catalog_cache(cache_key, &resp);
             Ok(resp)
@@ -72,12 +129,22 @@ pub async fn get_product_detail(
     product_id: i64,
     state: State<'_, AppState>,
 ) -> Result<ProductDetail, String> {
-    let token = state.store.active_token();
-    match state
+    let token = resolve_active_token(&state).await;
+    let first_attempt = state
         .api
         .get_product_detail(product_id, token.as_deref())
-        .await
-    {
+        .await;
+    let result = match first_attempt {
+        Err(ApiError::SessionExpired(_)) => {
+            if let Some(fresh) = try_silent_renew(&state).await {
+                state.api.get_product_detail(product_id, Some(&fresh)).await
+            } else {
+                state.api.get_product_detail(product_id, None).await
+            }
+        }
+        other => other,
+    };
+    match result {
         Ok(detail) => {
             state.store.save_detail_cache(&detail);
             Ok(detail)
@@ -101,10 +168,20 @@ pub fn list_accounts(state: State<'_, AppState>) -> Vec<AccountSummary> {
 
 #[tauri::command]
 pub async fn get_current_profile(state: State<'_, AppState>) -> Result<Option<UserProfile>, String> {
-    let Some(token) = state.store.active_token() else {
+    let Some(token) = resolve_active_token(&state).await else {
         return Ok(None);
     };
-    let profile = state.api.fetch_user_profile(&token).await.map_err(err_str)?;
+    let profile = match state.api.fetch_user_profile(&token).await {
+        Ok(p) => p,
+        Err(ApiError::SessionExpired(_)) => {
+            if let Some(fresh) = try_silent_renew(&state).await {
+                state.api.fetch_user_profile(&fresh).await.map_err(err_str)?
+            } else {
+                return Err("登录态已过期，请重新登录".to_string());
+            }
+        }
+        Err(e) => return Err(err_str(e)),
+    };
     // Keep stored account metadata fresh.
     if let Some(mut active) = state.store.active_account() {
         active.nickname = profile.nickname.clone();
@@ -140,7 +217,7 @@ pub async fn poll_wechat_login(
         });
     };
 
-    let (summary, profile) = finalize_login(&state, token, "wechat").await?;
+    let (summary, profile) = finalize_login(&state, token, "wechat", None, None).await?;
     Ok(WechatPollResult {
         logged_in: true,
         account: Some(summary),
@@ -164,7 +241,50 @@ pub async fn login_with_sms(
         .login_mobile(&phone, &captcha)
         .await
         .map_err(err_str)?;
-    finalize_login(&state, token, "sms").await
+    finalize_login(&state, token, "sms", None, None).await
+}
+
+#[tauri::command]
+pub async fn login_with_password(
+    account: String,
+    password: String,
+    remember_auto_renew: bool,
+    state: State<'_, AppState>,
+) -> Result<(AccountSummary, UserProfile), String> {
+    let token = state
+        .api
+        .login_password(&account, &password)
+        .await
+        .map_err(err_str)?;
+    let (saved_acc, saved_pwd) = if remember_auto_renew {
+        (Some(account.trim().to_string()), Some(password))
+    } else {
+        (None, None)
+    };
+    finalize_login(&state, token, "password", saved_acc, saved_pwd).await
+}
+
+#[tauri::command]
+pub async fn renew_active_session(
+    state: State<'_, AppState>,
+) -> Result<(AccountSummary, UserProfile), String> {
+    let active = state
+        .store
+        .active_account()
+        .ok_or_else(|| ApiError::AuthRequired.to_string())?;
+    let acc = active
+        .saved_account
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "当前账号未开启密码自动续登，请使用「密码登录」一次即可开启".to_string())?;
+    let pwd = active
+        .saved_password
+        .clone()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "当前账号未保存自动续登密码，请重新使用「密码登录」".to_string())?;
+
+    let token = state.api.login_password(&acc, &pwd).await.map_err(err_str)?;
+    finalize_login(&state, token, "password", Some(acc), Some(pwd)).await
 }
 
 #[tauri::command]
@@ -176,13 +296,15 @@ pub async fn login_with_token(
         return Err("令牌格式无效：请粘贴完整的 JWT Token（三段以小数点分隔）".to_string());
     }
     let clean = normalize_token(&raw_token);
-    finalize_login(&state, clean, "token").await
+    finalize_login(&state, clean, "token", None, None).await
 }
 
 async fn finalize_login(
     state: &State<'_, AppState>,
     token: String,
     source: &str,
+    saved_account: Option<String>,
+    saved_password: Option<String>,
 ) -> Result<(AccountSummary, UserProfile), String> {
     let profile = state.api.fetch_user_profile(&token).await.map_err(err_str)?;
     let key = if profile.uid > 0 {
@@ -203,6 +325,8 @@ async fn finalize_login(
         token,
         source: source.to_string(),
         last_login_at: Utc::now().timestamp(),
+        saved_account,
+        saved_password,
     };
     let summary = state.store.upsert_account(stored).map_err(err_str)?;
     Ok((summary, profile))
@@ -241,15 +365,21 @@ pub async fn toggle_favorite(
     collect: bool,
     state: State<'_, AppState>,
 ) -> Result<bool, String> {
-    let token = state
-        .store
-        .active_token()
-        .ok_or_else(|| ApiError::AuthRequired.to_string())?;
-    state
-        .api
-        .toggle_favorite(product_id, collect, &token)
-        .await
-        .map_err(err_str)
+    let token = require_active_token(&state).await?;
+    match state.api.toggle_favorite(product_id, collect, &token).await {
+        Ok(v) => Ok(v),
+        Err(ApiError::SessionExpired(_)) => {
+            let fresh = try_silent_renew(&state)
+                .await
+                .ok_or_else(|| "登录态已过期，请重新登录".to_string())?;
+            state
+                .api
+                .toggle_favorite(product_id, collect, &fresh)
+                .await
+                .map_err(err_str)
+        }
+        Err(e) => Err(err_str(e)),
+    }
 }
 
 #[tauri::command]
@@ -259,15 +389,21 @@ pub async fn toggle_cart(
     add: bool,
     state: State<'_, AppState>,
 ) -> Result<(bool, i64), String> {
-    let token = state
-        .store
-        .active_token()
-        .ok_or_else(|| ApiError::AuthRequired.to_string())?;
-    state
-        .api
-        .toggle_cart(product_id, cart_id, add, &token)
-        .await
-        .map_err(err_str)
+    let token = require_active_token(&state).await?;
+    match state.api.toggle_cart(product_id, cart_id, add, &token).await {
+        Ok(v) => Ok(v),
+        Err(ApiError::SessionExpired(_)) => {
+            let fresh = try_silent_renew(&state)
+                .await
+                .ok_or_else(|| "登录态已过期，请重新登录".to_string())?;
+            state
+                .api
+                .toggle_cart(product_id, cart_id, add, &fresh)
+                .await
+                .map_err(err_str)
+        }
+        Err(e) => Err(err_str(e)),
+    }
 }
 
 #[tauri::command]
@@ -277,15 +413,21 @@ pub async fn fetch_cloud_library(
     limit: u32,
     state: State<'_, AppState>,
 ) -> Result<CloudLibraryPage, String> {
-    let token = state
-        .store
-        .active_token()
-        .ok_or_else(|| ApiError::AuthRequired.to_string())?;
-    state
-        .api
-        .fetch_cloud_library(&tab, page, limit, &token)
-        .await
-        .map_err(err_str)
+    let token = require_active_token(&state).await?;
+    match state.api.fetch_cloud_library(&tab, page, limit, &token).await {
+        Ok(v) => Ok(v),
+        Err(ApiError::SessionExpired(_)) => {
+            let fresh = try_silent_renew(&state)
+                .await
+                .ok_or_else(|| "登录态已过期，请重新登录".to_string())?;
+            state
+                .api
+                .fetch_cloud_library(&tab, page, limit, &fresh)
+                .await
+                .map_err(err_str)
+        }
+        Err(e) => Err(err_str(e)),
+    }
 }
 
 // ==================== Official Authorized Download & Local Library ====================
@@ -297,33 +439,49 @@ pub async fn download_paper(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<DownloadOutcome, String> {
-    let token = state
-        .store
-        .active_token()
-        .ok_or_else(|| ApiError::AuthRequired.to_string())?;
+    let token = require_active_token(&state).await?;
     let download_dir = state.store.resolved_download_dir();
 
-    let fmt_for_event = format_key.clone();
-    let app_for_event = app.clone();
-    let (detail, outcome) = state
+    let emit_progress = |done: u64, total: Option<u64>| {
+        let percent = total
+            .filter(|&t| t > 0)
+            .map(|t| ((done.saturating_mul(100)) / t).min(100) as u8);
+        let _ = app.emit(
+            "download-progress",
+            DownloadProgressPayload {
+                product_id,
+                format_key: format_key.clone(),
+                downloaded: done,
+                total,
+                percent,
+            },
+        );
+    };
+
+    let (detail, outcome) = match state
         .api
-        .download_entitled_paper(product_id, &format_key, &download_dir, &token, |done, total| {
-            let percent = total
-                .filter(|&t| t > 0)
-                .map(|t| ((done.saturating_mul(100)) / t).min(100) as u8);
-            let _ = app_for_event.emit(
-                "download-progress",
-                DownloadProgressPayload {
-                    product_id,
-                    format_key: fmt_for_event.clone(),
-                    downloaded: done,
-                    total,
-                    percent,
-                },
-            );
-        })
+        .download_entitled_paper(product_id, &format_key, &download_dir, &token, emit_progress)
         .await
-        .map_err(err_str)?;
+    {
+        Ok(v) => v,
+        Err(ApiError::SessionExpired(_)) => {
+            let fresh = try_silent_renew(&state)
+                .await
+                .ok_or_else(|| "登录态已过期，请重新登录".to_string())?;
+            state
+                .api
+                .download_entitled_paper(
+                    product_id,
+                    &format_key,
+                    &download_dir,
+                    &fresh,
+                    emit_progress,
+                )
+                .await
+                .map_err(err_str)?
+        }
+        Err(e) => return Err(err_str(e)),
+    };
 
     if outcome.kind == "file" {
         if let (Some(local_path), Some(file_name)) =

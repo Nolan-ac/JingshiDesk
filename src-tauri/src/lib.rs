@@ -55,6 +55,8 @@ pub fn run() {
             commands::poll_wechat_login,
             commands::send_sms_code,
             commands::login_with_sms,
+            commands::login_with_password,
+            commands::renew_active_session,
             commands::login_with_token,
             commands::switch_account,
             commands::remove_account,

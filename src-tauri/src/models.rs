@@ -389,6 +389,10 @@ pub struct StoredAccount {
     pub token: String,
     pub source: String,
     pub last_login_at: i64,
+    #[serde(default)]
+    pub saved_account: Option<String>,
+    #[serde(default)]
+    pub saved_password: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -406,6 +410,7 @@ pub struct AccountSummary {
     pub active: bool,
     pub token_expired: bool,
     pub token_remaining: String,
+    pub auto_renew_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

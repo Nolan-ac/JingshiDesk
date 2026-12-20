@@ -24,6 +24,8 @@ pub enum ApiError {
     Network(#[from] reqwest::Error),
     #[error("服务返回错误: {0}")]
     Server(String),
+    #[error("登录态已过期，请重新登录: {0}")]
+    SessionExpired(String),
     #[error("请先登录菁师帮账号后再执行此操作")]
     AuthRequired,
     #[error("该试卷为付费资源（¥{price:.2}），尚未购买或未获会员权限；请在官网购买后再下载")]
@@ -96,7 +98,13 @@ impl JingshiApi {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or("请求失败，请稍后重试")
                 .to_string();
-            Err(ApiError::Server(msg))
+            if matches!(api_status, 401 | 410000 | 410001 | 410002)
+                || status_code.as_u16() == 401
+            {
+                Err(ApiError::SessionExpired(msg))
+            } else {
+                Err(ApiError::Server(msg))
+            }
         }
     }
 
@@ -367,6 +375,30 @@ impl JingshiApi {
             .map(normalize_token)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ApiError::Server("登录响应中未包含令牌".into()))?;
+        Ok(token)
+    }
+
+    pub async fn login_password(&self, account: &str, password: &str) -> Result<String, ApiError> {
+        let clean_acc = account.trim();
+        if clean_acc.is_empty() || password.is_empty() {
+            return Err(ApiError::Server("请输入手机号和密码".into()));
+        }
+        let resp = self
+            .client
+            .post(format!("{}/login", self.base_url))
+            .json(&json!({
+                "account": clean_acc,
+                "password": password
+            }))
+            .send()
+            .await?;
+        let data = Self::parse_envelope(resp).await?;
+        let token = data
+            .get("token")
+            .and_then(|v| v.as_str())
+            .map(normalize_token)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::Server("密码登录响应中未包含令牌".into()))?;
         Ok(token)
     }
 

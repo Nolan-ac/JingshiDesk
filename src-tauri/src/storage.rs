@@ -133,9 +133,30 @@ impl LocalStore {
             .filter(|t| !t.trim().is_empty())
     }
 
-    pub fn upsert_account(&self, account: StoredAccount) -> Result<AccountSummary, StorageError> {
+    pub fn update_active_token(&self, new_token: String) -> Result<Option<AccountSummary>, StorageError> {
+        let mut book = self.load_account_book();
+        let Some(active_key) = book.active_key.clone() else {
+            return Ok(None);
+        };
+        if let Some(found) = book.accounts.iter_mut().find(|a| a.key == active_key) {
+            found.token = new_token;
+            found.last_login_at = Utc::now().timestamp();
+            let updated = found.clone();
+            self.write_json_atomic(&self.accounts_path(), &book)?;
+            Ok(Some(to_summary(&updated, true)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn upsert_account(&self, mut account: StoredAccount) -> Result<AccountSummary, StorageError> {
         let mut book = self.load_account_book();
         if let Some(existing) = book.accounts.iter_mut().find(|a| a.key == account.key) {
+            // Preserve previously saved auto-renew credentials unless explicitly overwritten.
+            if account.saved_account.is_none() && account.saved_password.is_none() {
+                account.saved_account = existing.saved_account.clone();
+                account.saved_password = existing.saved_password.clone();
+            }
             *existing = account.clone();
         } else {
             book.accounts.insert(0, account.clone());
@@ -337,6 +358,15 @@ impl LocalStore {
 
 fn to_summary(a: &StoredAccount, active: bool) -> AccountSummary {
     let jwt = inspect_jwt(&a.token);
+    let auto_renew_enabled = a
+        .saved_account
+        .as_deref()
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false)
+        && a.saved_password
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
     AccountSummary {
         key: a.key.clone(),
         uid: a.uid,
@@ -354,6 +384,7 @@ fn to_summary(a: &StoredAccount, active: bool) -> AccountSummary {
         active,
         token_expired: jwt.is_expired,
         token_remaining: jwt.remaining_label,
+        auto_renew_enabled,
     }
 }
 
@@ -427,6 +458,8 @@ mod tests {
             token: "a.b.c".into(),
             source: "wechat".into(),
             last_login_at: 100,
+            saved_account: Some("13800138000".into()),
+            saved_password: Some("Secret123".into()),
         };
         let a2 = StoredAccount {
             key: "uid:202".into(),
@@ -439,6 +472,8 @@ mod tests {
             token: "d.e.f".into(),
             source: "sms".into(),
             last_login_at: 200,
+            saved_account: None,
+            saved_password: None,
         };
         store.upsert_account(a1).unwrap();
         store.upsert_account(a2).unwrap();
@@ -446,8 +481,15 @@ mod tests {
 
         let switched = store.switch_account("uid:101").unwrap().unwrap();
         assert!(switched.active);
+        assert!(switched.auto_renew_enabled);
+        let serialized_summary = serde_json::to_string(&switched).unwrap();
+        assert!(!serialized_summary.contains("Secret123"));
         assert_eq!(switched.uid, 101);
         assert_eq!(store.active_token().as_deref(), Some("a.b.c"));
+
+        let renewed = store.update_active_token("new.jwt.tok".into()).unwrap().unwrap();
+        assert!(renewed.auto_renew_enabled);
+        assert_eq!(store.active_token().as_deref(), Some("new.jwt.tok"));
 
         let remaining = store.remove_account("uid:101").unwrap();
         assert_eq!(remaining.len(), 1);
