@@ -6,5 +6,6 @@ src-tauri/.cargo/config.toml
 .cargo/config.toml
 release-local/
 .env.release.local
+.workbuddy/
 .DS_Store
 *.log
